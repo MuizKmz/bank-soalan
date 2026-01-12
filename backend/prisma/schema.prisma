@@ -1,0 +1,447 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// USER & AUTHENTICATION
+// ============================================================================
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  PEMBANGUN_JSU
+  PEMBANGUN_ITEM_SOALAN
+  PENGAJAR_VALIDATOR
+  PEMBANGUN_SET_SOALAN
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  isSystem    Boolean  @default(false) // System roles cannot be deleted
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  users       User[]
+  permissions RolePermission[]
+
+  @@index([name])
+}
+
+enum PermissionAction {
+  VIEW
+  CREATE
+  EDIT
+  DELETE
+  APPROVE
+  EXPORT
+}
+
+enum PermissionModule {
+  DASHBOARD
+  USERS
+  ROLES
+  NOSS
+  KURSUS
+  MODUL
+  TOPIK
+  JSU_SETS
+  ITEM_BANK
+  VALIDATION
+  EXAM_SETS
+  PENSIJILAN
+  KREDIT
+}
+
+model RolePermission {
+  id        String           @id @default(cuid())
+  roleId    String
+  module    PermissionModule
+  action    PermissionAction
+  createdAt DateTime         @default(now())
+
+  // Relations
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, module, action])
+  @@index([roleId])
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  username  String   @unique
+  password  String
+  nama      String
+  role      UserRole @default(ADMIN) // Legacy field for backward compatibility
+  roleId    String? // New dynamic role system
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  dynamicRole         Role?                 @relation(fields: [roleId], references: [id])
+  modulAssignments    ModulAssignment[]
+  commentedItems      ItemComment[]
+  jsuModuleAssignment JsuModuleAssignment[]
+
+  @@index([email])
+  @@index([username])
+  @@index([role])
+  @@index([roleId])
+}
+
+// ============================================================================
+// MASTER DATA - MODUL INFORMATION
+// ============================================================================
+
+model Noss {
+  id        String   @id @default(cuid())
+  kod       String   @unique
+  nama      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  kursus Kursus[]
+
+  @@index([kod])
+}
+
+model Kursus {
+  id        String   @id @default(cuid())
+  kod       String   @unique
+  nama      String
+  nossId    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  noss    Noss     @relation(fields: [nossId], references: [id], onDelete: Cascade)
+  moduls  Modul[]
+  jsuSets JsuSet[]
+
+  @@index([nossId])
+  @@index([kod])
+}
+
+enum JenisPensijilan {
+  DIPLOMA
+  SIJIL
+}
+
+model Pensijilan {
+  id           String            @id @default(cuid())
+  jenis        JenisPensijilan
+  krediBawah   Int
+  krediBatas   Int
+  deskripsi    String?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  
+  // Relations
+  moduls Modul[]
+
+  @@unique([jenis, krediBawah, krediBatas])
+}
+
+model Kredit {
+  id              String   @id @default(cuid())
+  jumlahKredit    Int      @unique
+  deskripsi       String?  // Description of this credit value
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  moduls Modul[]
+
+  // NOTE: Question counts are calculated dynamically based on:
+  // - jumlahKredit (this value)
+  // - Modul.pensijilan (SIJIL or DIPLOMA)
+  // See JsuCalculatorService for the calculation logic
+
+  @@index([jumlahKredit])
+}
+
+model Modul {
+  id              String   @id @default(cuid())
+  kod             String   @unique
+  nama            String
+  learningOutcome String   @db.Text
+  kursusId        String
+  pensijilianId   String
+  kreditId        String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  kursus      Kursus                @relation(fields: [kursusId], references: [id], onDelete: Cascade)
+  pensijilan  Pensijilan            @relation(fields: [pensijilianId], references: [id])
+  kredit      Kredit                @relation(fields: [kreditId], references: [id])
+  assignments ModulAssignment[]
+  jsuSets     JsuSet[]
+  topics      Topik[]
+  itemBanks   ItemBank[]
+  
+
+  @@index([kursusId])
+  @@index([kod])
+}
+
+model ModulAssignment {
+  id        String   @id @default(cuid())
+  modulId   String
+  userId    String
+  assignedAt DateTime @default(now())
+
+  // Relations
+  modul Modul @relation(fields: [modulId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([modulId, userId])
+  @@index([userId])
+}
+
+// ============================================================================
+// JSU DEVELOPMENT
+// ============================================================================
+
+enum JenisSoalan {
+  OBJEKTIF
+  SUBJEKTIF
+  ESEI
+}
+
+model Topik {
+  id              String      @id @default(cuid())
+  kod             String?     // Topic code (optional)
+  nama            String
+  modulId         String
+  jenisSoalan     JenisSoalan // Question type: OBJEKTIF, SUBJEKTIF, or ESEI
+  bilSoalan       Int         // Number of questions for this topic
+  pemberat        Int         // dalam peratus (0-100) - auto calculated from bilSoalan
+  deskripsi       String?     @db.Text
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  modul Modul @relation(fields: [modulId], references: [id], onDelete: Cascade)
+
+  @@unique([modulId, nama])
+  @@index([modulId])
+}
+
+enum SkillCategory {
+  FAKTA_TEORI
+  PROSEDUR
+  SIKAP_KESELAMATAN
+}
+
+enum DifficultyLevel {
+  RENDAH
+  SEDERHANA
+  TINGGI
+}
+
+model JsuSet {
+  id          String   @id @default(cuid())
+  nama        String
+  kursusId    String
+  modulId     String
+  tipe        String   // "STANDARD" atau "INDIVIDU"
+  status      String   @default("DRAFT") // DRAFT, APPROVED, ARCHIVED
+  metadata    String   @db.Text // JSON: detailed JSU specifications
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  kursus Kursus @relation(fields: [kursusId], references: [id], onDelete: Cascade)
+  modul  Modul  @relation(fields: [modulId], references: [id], onDelete: Cascade)
+
+  @@unique([modulId, tipe])
+  @@index([kursusId])
+  @@index([modulId])
+  @@index([status])
+}
+
+// ============================================================================
+// ITEM BANK & QUESTIONS
+// ============================================================================
+
+enum ItemType {
+  OBJEKTIF
+  SUBJEKTIF
+  ESEI
+}
+
+enum ItemStatus {
+  DRAFT
+  SUBMITTED_FOR_REVIEW
+  UNDER_REVIEW
+  REQUESTED_REVISION
+  APPROVED
+  REJECTED
+  FINALIZED
+}
+
+model ItemBank {
+  id                String        @id @default(cuid())
+  modulId           String
+  topikId           String?
+  pertanyaan        String        @db.Text
+  jawaban           String?       @db.Text
+  pilihanJawaban    String?       @db.Text // JSON: for MCQ
+  jenis             ItemType
+  tingkatKesulitan  DifficultyLevel
+  skillCategory     SkillCategory
+  versiItem         Int           @default(1)
+  status            ItemStatus    @default(DRAFT)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  modul    Modul        @relation(fields: [modulId], references: [id], onDelete: Cascade)
+  comments ItemComment[]
+  files    ItemFile[]
+  setItems SetItem[]
+
+  @@index([modulId])
+  @@index([status])
+  @@index([jenis])
+}
+
+model ItemFile {
+  id        String   @id @default(cuid())
+  itemId    String
+  fileName  String
+  filePath  String
+  fileType  String
+  fileSize  Int
+  createdAt DateTime @default(now())
+
+  // Relations
+  item ItemBank @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+}
+
+model ItemComment {
+  id        String   @id @default(cuid())
+  itemId    String
+  userId    String
+  komentar  String   @db.Text
+  status    String   @default("PENDING") // PENDING, RESOLVED
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  item ItemBank @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  user User     @relation(fields: [userId], references: [id])
+
+  @@index([itemId])
+  @@index([userId])
+}
+
+// ============================================================================
+// SET SOALAN GENERATION
+// ============================================================================
+
+enum SetStatus {
+  DRAFT
+  GENERATED
+  FINALIZED
+  ARCHIVED
+}
+
+model ExamSet {
+  id              String   @id @default(cuid())
+  nama            String
+  modulId         String
+  jsuSetId        String?
+  status          SetStatus @default(DRAFT)
+  totalSoalan     Int      @default(0)
+  metadata        String?  @db.Text // JSON: generation settings
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  setItems        SetItem[]
+  examSetVersions ExamSetVersion[]
+
+  @@index([modulId])
+  @@index([status])
+}
+
+model SetItem {
+  id        String   @id @default(cuid())
+  setId     String
+  itemId    String
+  nomorUrut Int
+  createdAt DateTime @default(now())
+
+  // Relations
+  set  ExamSet  @relation(fields: [setId], references: [id], onDelete: Cascade)
+  item ItemBank @relation(fields: [itemId], references: [id])
+
+  @@unique([setId, itemId])
+  @@index([setId])
+  @@index([itemId])
+}
+
+model ExamSetVersion {
+  id          String   @id @default(cuid())
+  setId       String
+  versi       Int      @default(1)
+  pdfPath     String?
+  wordPath    String?
+  schemePath  String?
+  uploadedAt  DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  examSet ExamSet @relation(fields: [setId], references: [id], onDelete: Cascade)
+
+  @@unique([setId, versi])
+  @@index([setId])
+}
+
+model JsuModuleAssignment {
+  id        String   @id @default(cuid())
+  modulId   String
+  userId    String
+  role      String   // "STANDARD_BUILDER" atau "INDIVIDU_BUILDER"
+  assignedAt DateTime @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ============================================================================
+// AUDIT & LOGGING
+// ============================================================================
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  entity    String
+  entityId  String
+  changes   String?  @db.Text // JSON: what changed
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([entity])
+  @@index([createdAt])
+}
